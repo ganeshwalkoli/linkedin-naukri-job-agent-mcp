@@ -1,0 +1,34 @@
+# Copy to ~/.job-agent/config.yaml (or ./config.yaml) and edit.
+
+search:
+  sites: [linkedin, naukri]
+  roles:
+    - DevOps Engineer
+    - DevSecOps Engineer
+    - Kubernetes Engineer
+    - Platform Engineer
+    - AWS Cloud Engineer
+  locations:
+    - Navi Mumbai
+    - Mumbai
+    - Thane
+    - Pune
+  experience_years: 4          # Naukri experience filter
+  posted_within_days: 3        # 1, 3, 7, 15 or 30
+  max_results_per_search: 25
+  linkedin_easy_apply_only: false
+
+limits:
+  max_applications_per_day: 15 # hard cap across LinkedIn + Naukri
+  min_delay_seconds: 8         # random gap between page loads
+  max_delay_seconds: 20
+
+browser:
+  headless: false              # visible browser = far less likely to be blocked
+
+naukri:
+  refresh_method: headline     # headline = re-save resume headline unchanged | resume = re-upload same file
+  resume_path: ""              # full path to your resume PDF (only for refresh_method: resume)
+
+profile:
+  resume_markdown: ~/.job-agent/resume.md   # Claude reads this to score jobs

@@ -1,0 +1,18 @@
+# personal files (normally kept in ~/.job-agent/, ignored here in case you put them in the repo)
+config.yaml
+answers.json
+resume.md
+*.db
+*.csv
+*.log
+browser/
+browser_data_*/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+.DS_Store

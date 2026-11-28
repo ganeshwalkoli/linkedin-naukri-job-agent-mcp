@@ -1,0 +1,47 @@
+{
+  "_help": "Copy to ~/.job-agent/answers.json and edit. Keys are matched case-insensitively against form questions; the longest matching key wins. Questions about years of experience use years_of_experience (skill name in the question), else 'default'.",
+
+  "years_of_experience": {
+    "default": 4,
+    "devops": 4,
+    "aws": 4,
+    "kubernetes": 3,
+    "docker": 4,
+    "terraform": 3,
+    "jenkins": 3,
+    "ansible": 2,
+    "linux": 4,
+    "ci/cd": 4,
+    "devsecops": 2,
+    "helm": 2,
+    "openshift": 1,
+    "python": 1,
+    "azure": 0,
+    "azure devops": 0,
+    "gcp": 0
+  },
+
+  "answers": {
+    "first name": "YOUR_FIRST_NAME",
+    "last name": "YOUR_LAST_NAME",
+    "mobile": "9XXXXXXXXX",
+    "phone": "9XXXXXXXXX",
+    "email": "you@example.com",
+    "city": "Navi Mumbai",
+    "current location": "Navi Mumbai",
+
+    "notice period": "30",
+    "current ctc": "EDIT_LPA",
+    "expected ctc": "EDIT_LPA",
+    "salary expectation": "EDIT_LPA",
+
+    "willing to relocate": "Yes",
+    "relocate": "Yes",
+    "comfortable": "Yes",
+    "authorized to work": "Yes",
+    "sponsorship": "No",
+    "bachelor": "Yes",
+    "english": "Professional",
+    "linkedin profile": "https://www.linkedin.com/in/YOUR_ID"
+  }
+}
