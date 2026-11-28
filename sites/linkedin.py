@@ -164,40 +164,68 @@ async def search_jobs(b: Browsers, keywords: str, location: str, posted_within_d
 
 
 # ---------------------------------------------------------------- details
+# Works on both job page layouts. The new one has obfuscated classes, so it is read
+# from stable things: the page <title> ("Title | Company | LinkedIn"), the line
+# under the title ("City, State, India · Posted 1 day ago · ..."), the
+# "About the job" heading and the apply button's aria-label.
+DETAILS_JS = r"""() => {
+  const txt = e => ((e && e.innerText) || '').trim();
+  const parts = document.title.replace(/\s*\|\s*LinkedIn\s*$/, '').split(' | ');
+  let description = '';
+  const h2 = [...document.querySelectorAll('h2')].find(e => txt(e) === 'About the job');
+  // the description is the text of the section that holds the "About the job" heading
+  if (h2) {
+    let n = h2.parentElement;
+    for (let i = 0; n && i < 6 && txt(n).length <= txt(h2).length + 20; i++) n = n.parentElement;
+    if (n) description = txt(n).replace(/^About the job\s*/, '').replace(/\s*…\s*more\s*$/, '');
+  }
+  const meta = [...document.querySelectorAll('p')].map(txt)
+      .find(t => / · /.test(t) && /(ago|Reposted|Posted|applicants|clicked apply)/i.test(t)) || '';
+  const apply = [...document.querySelectorAll('button, a')].map(e => ({
+      text: txt(e), label: e.getAttribute('aria-label') || ''}))
+    .filter(x => /^(easy apply|apply|applied)\b/i.test(x.text) || /apply/i.test(x.label))
+    .filter(x => x.text.length < 40);
+  return {title: parts[0] || '', company: parts[1] || '', location: meta.split(' · ')[0] || '',
+          description, apply,
+          applied: /\bApplied\s+\d+\s+(minute|hour|day|week|month)s?\s+ago/i.test(document.body.innerText)};
+}"""
+
+
+def _apply_type_from(apply: list[dict], applied: bool) -> str:
+    if applied or any(x["text"].lower().startswith("applied") for x in apply):
+        return "already_applied"
+    if any("easy apply" in (x["label"] + " " + x["text"]).lower() for x in apply):
+        return "easy_apply"
+    if apply:
+        return "external"
+    return "closed_or_unknown"
+
+
 async def job_details(b: Browsers, job_id: str) -> dict:
     page = await b.new_page(SITE)
     try:
         await b.goto(page, SITE, f"{BASE}/jobs/view/{job_id}/")
         if _logged_out(page.url):
             raise NotLoggedIn(SITE)
-        more = page.locator("button:has-text('See more'), button.jobs-description__footer-button").first
-        if await more.count():
-            try:
-                await more.click(timeout=2000)
-            except Exception:
-                pass
-        apply_btn = page.locator("button.jobs-apply-button, a.jobs-apply-button").first
-        btn_text = (await apply_btn.inner_text()).strip() if await apply_btn.count() else ""
-        if "Easy Apply" in btn_text:
-            apply_type = "easy_apply"
-        elif btn_text:
-            apply_type = "external"
-        elif await page.get_by_text(re.compile(r"Applied\s+\d+", re.I)).count():
-            apply_type = "already_applied"
-        else:
-            apply_type = "closed_or_unknown"
-        description = (await first_text(page, ["#job-details", ".jobs-description__content",
-                                                ".jobs-box__html-content"], first_line=False))[:8000]
+        for more in ("button:has-text('See more')", "[data-testid='expandable-text-button']",
+                     "button.jobs-description__footer-button"):
+            btn = page.locator(more).first
+            if await btn.count():
+                try:
+                    await btn.click(timeout=2000)
+                    await page.wait_for_timeout(500)
+                except Exception:
+                    pass
+        d = await page.evaluate(DETAILS_JS)
+        description = d["description"] or await first_text(
+            page, ["#job-details", ".jobs-description__content", ".jobs-box__html-content"], first_line=False)
         if not description:
             await save_debug(page, "linkedin_job")
         return {
             "site": SITE, "job_id": job_id, "url": f"{BASE}/jobs/view/{job_id}/",
-            "title": await first_text(page, [".job-details-jobs-unified-top-card__job-title", "h1"]),
-            "company": await first_text(page, [".job-details-jobs-unified-top-card__company-name"]),
-            "location": await first_text(page, [".job-details-jobs-unified-top-card__tertiary-description-container",
-                                                ".job-details-jobs-unified-top-card__primary-description-container"]),
-            "apply_type": apply_type,
-            "description": description,
+            "title": d["title"], "company": d["company"], "location": d["location"],
+            "apply_type": _apply_type_from(d["apply"], d["applied"]),
+            "description": description[:8000],
         }
     finally:
         await page.close()
@@ -230,13 +258,22 @@ async def start_easy_apply(b: Browsers, job_id: str) -> dict:
     await b.goto(_apply_page, SITE, f"{BASE}/jobs/view/{job_id}/")
     if _logged_out(_apply_page.url):
         raise NotLoggedIn(SITE)
-    btn = _apply_page.locator("button.jobs-apply-button:has-text('Easy Apply')").first
+    btn = _apply_page.locator("button[aria-label*='Easy Apply'], a[aria-label*='Easy Apply'], "
+                              "button.jobs-apply-button:has-text('Easy Apply')").first
+    if not await btn.count():
+        btn = _apply_page.get_by_role("button", name=re.compile(r"^Easy Apply", re.I)).first
     if not await btn.count():
         await cancel_easy_apply()
         return {"job_id": job_id, "status": "no_easy_apply",
                 "message": "This job applies on the company website - apply manually."}
     await btn.click()
-    await _apply_page.wait_for_selector(DIALOG, timeout=15000)
+    try:
+        await _apply_page.wait_for_selector(DIALOG, timeout=15000)
+    except Exception:
+        await save_debug(_apply_page, "linkedin_easy_apply")
+        await cancel_easy_apply()
+        return {"job_id": job_id, "status": "error",
+                "message": "Easy Apply form did not open - page saved to the debug folder."}
     await _apply_page.wait_for_timeout(1500)
     return await _dialog_state()
 
