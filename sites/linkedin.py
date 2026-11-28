@@ -26,15 +26,28 @@ def _logged_in(url: str) -> bool:
 
 
 # ---------------------------------------------------------------- login
-async def login(b: Browsers, wait_seconds: int = 180) -> str:
+async def _check_login(b: Browsers) -> bool:
     page = await b.new_page(SITE)
     try:
         await page.goto(f"{BASE}/feed/", wait_until="domcontentloaded")
         await page.wait_for_timeout(3000)
-        if _logged_in(page.url):
-            return "Already logged in to LinkedIn."
-        if "/login" not in page.url:
-            await page.goto(f"{BASE}/login")
+        return _logged_in(page.url)
+    finally:
+        await page.close()
+
+
+async def login(b: Browsers, wait_seconds: int = 600) -> str:
+    """Log in by hand in your normal browser (no automation, so captchas work).
+    The user closes that window after logging in; then the login is verified."""
+    if await _check_login(b):
+        return "Already logged in to LinkedIn."
+    if await b.manual_login(SITE, f"{BASE}/login", wait_seconds):
+        return "LinkedIn login saved." if await _check_login(b) else \
+            "Still not logged in to LinkedIn. Run login again and close the window only after you see your feed/homepage."
+    # no Chrome/Edge installed - fall back to the automated browser
+    page = await b.new_page(SITE)
+    try:
+        await page.goto(f"{BASE}/login")
         ok = await wait_for_login(page, _logged_in, wait_seconds)
         return "LinkedIn login saved." if ok else "Timed out waiting for LinkedIn login. Try again."
     finally:

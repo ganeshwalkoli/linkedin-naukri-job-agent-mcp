@@ -24,6 +24,7 @@ limits:
   max_delay_seconds: 20
 
 browser:
+  channel: chrome              # chrome | msedge | chromium (your installed Chrome is trusted most)
   headless: false              # visible browser = far less likely to be blocked
 
 naukri:

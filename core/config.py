@@ -31,7 +31,7 @@ DEFAULTS = {
         "min_delay_seconds": 8,
         "max_delay_seconds": 20,
     },
-    "browser": {"headless": False},
+    "browser": {"channel": "chrome", "headless": False},
     "naukri": {"refresh_method": "headline", "resume_path": ""},
     "profile": {"resume_markdown": str(DATA_DIR / "resume.md")},
 }

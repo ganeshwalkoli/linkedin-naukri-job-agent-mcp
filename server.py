@@ -77,8 +77,10 @@ def _guard(fn):
 @mcp.tool()
 @_guard
 async def login(site: str) -> str:
-    """Open LinkedIn or Naukri (site = 'linkedin' or 'naukri') so the user can
-    log in by hand. The login is saved and reused. Waits up to 3 minutes."""
+    """Open LinkedIn or Naukri (site = 'linkedin' or 'naukri') in the user's normal
+    Chrome so they can log in by hand (captchas work there). Tell the user to close
+    that window once they see their feed/homepage. The login is saved and reused.
+    If this tool times out, ask the user to run `python cli.py login <site>` instead."""
     mod = {"linkedin": linkedin, "naukri": naukri}.get(site.lower())
     if not mod:
         return "site must be 'linkedin' or 'naukri'"

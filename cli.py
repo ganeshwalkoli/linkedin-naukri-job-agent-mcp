@@ -30,7 +30,8 @@ async def cmd_login(site: str):
     b = Browsers(headless=False)
     try:
         mod = linkedin if site == "linkedin" else naukri
-        print(f"A browser window will open - log in to {site} there (3 minutes)...")
+        print(f"Opening {b.channel} - log in to {site}, wait until you see your feed/homepage,")
+        print("then CLOSE that browser window. (Up to 10 minutes.)")
         print(await mod.login(b))
     finally:
         await b.close()
