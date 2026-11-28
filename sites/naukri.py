@@ -19,7 +19,8 @@ def in_drawer(*subs: str) -> str:
     """CSS for elements inside the chatbot drawer (handles the comma in DRAWER)."""
     return ", ".join(f"{d} {s}" for d in _DRAWERS for s in subs)
 CHIPS = in_drawer(".chatbot_Chip", "[class*='chatbot_Chip']", ".ssrc__radio-btn-container label")
-SUCCESS = re.compile(r"successfully applied|you have applied|applied successfully", re.I)
+SUCCESS = re.compile(r"successfully applied|you have applied|applied successfully|application (has been )?(sent|submitted)", re.I)
+SKIP = re.compile(r"^\s*skip", re.I)
 
 _apply_page: Page | None = None
 _apply_job: str | None = None
@@ -160,11 +161,29 @@ async def job_details(b: Browsers, url: str) -> dict:
 
 # ---------------------------------------------------------------- apply
 async def _bot_question(p: Page) -> tuple[str, list[str]]:
+    """Current recruiter question and its real answer choices.
+    'Skip this question' chips are not answers, so they are left out - a question
+    that only offers Skip is a free-text question (CTC, notice period...)."""
     msgs = p.locator(in_drawer(".botMsg", "[class*='botMsg']"))
     q = (await msgs.last.inner_text()).strip() if await msgs.count() else ""
     chips = p.locator(CHIPS)
-    options = [t.strip() for t in await chips.all_inner_texts() if t.strip()]
+    options: list[str] = []
+    for t in await chips.all_inner_texts():
+        t = t.strip()
+        if t and not SKIP.match(t) and t not in options:
+            options.append(t)
     return q, options
+
+
+async def _verify_applied(p: Page) -> bool:
+    """Naukri's confirmation text varies, so check the job page itself:
+    after a successful apply the Apply button turns into 'Applied'."""
+    try:
+        await p.reload(wait_until="domcontentloaded")
+        await p.wait_for_timeout(3000)
+        return await _apply_type(p) == "already_applied"
+    except Exception:
+        return False
 
 
 async def _send_answer(p: Page, value: str) -> bool:
@@ -205,12 +224,12 @@ async def _continue() -> dict:
             return {"status": "applied", "job_id": job, "answered": asked}
         if not await p.locator(DRAWER).count():
             await p.wait_for_timeout(2000)
-            if await p.get_by_text(SUCCESS).count():
-                await close_apply()
-                return {"status": "applied", "job_id": job, "answered": asked}
+            ok = await p.get_by_text(SUCCESS).count() or await _verify_applied(p)
             await close_apply()
+            if ok:
+                return {"status": "applied", "job_id": job, "answered": asked}
             return {"status": "check_manually", "job_id": job, "answered": asked,
-                    "message": "No confirmation seen. Check Naukri > Applies to confirm."}
+                    "message": "The job page does not show 'Applied'. Check Naukri > Applies."}
         q, options = await _bot_question(p)
         if asked and asked[-1].startswith(q + " -> "):
             return {"status": "question", "job_id": job, "question": q, "options": options,
