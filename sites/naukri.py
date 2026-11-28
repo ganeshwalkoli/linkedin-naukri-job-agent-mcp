@@ -7,7 +7,7 @@ from urllib.parse import quote, urlencode
 from playwright.async_api import Page
 
 from core.answers import find_answer
-from core.browser import Browsers, NotLoggedIn, first_text, wait_for_login
+from core.browser import Browsers, NotLoggedIn, first_text, save_debug, wait_for_login
 
 SITE = "naukri"
 BASE = "https://www.naukri.com"
@@ -99,6 +99,8 @@ async def search_jobs(b: Browsers, keywords: str, location: str, experience: int
                     cards = loc
                     break
             if cards is None:
+                if page_no == 1:
+                    await save_debug(page, "naukri_search")
                 break
             n = await cards.count()
             for i in range(n):

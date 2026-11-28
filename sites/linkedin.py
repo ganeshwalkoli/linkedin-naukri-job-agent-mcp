@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from playwright.async_api import Page
 
-from core.browser import Browsers, NotLoggedIn, first_text, wait_for_login
+from core.browser import Browsers, NotLoggedIn, first_text, save_debug, wait_for_login
 from sites.forms import fill_form, set_field
 
 SITE = "linkedin"
@@ -55,9 +55,60 @@ async def login(b: Browsers, wait_seconds: int = 600) -> str:
 
 
 # ---------------------------------------------------------------- search
+# LinkedIn has two search pages:
+#  - old: /jobs/search/  cards are li[data-occludable-job-id]
+#  - new: /jobs/search-results/ ("AI search", obfuscated CSS classes) - cards are
+#    div[role=button][componentkey="job-card-component-ref-<jobId>"], and the
+#    location= parameter is ignored, so the place goes into the search text.
+NEW_CARD = "div[role='button'][componentkey^='job-card-component-ref-']"
+OLD_CARD = "li[data-occludable-job-id]"
+CARD_TEXT_JS = """el => [...el.querySelectorAll('p')].map(p => {
+    const a = p.querySelector('span[aria-hidden="true"]');
+    return ((a ? a.innerText : p.innerText) || '').trim();
+}).filter(t => t && t !== '·')"""
+POSTED = re.compile(r"\b(ago|today|just now|yesterday)\b", re.I)
+
+
+async def _parse_new_card(card) -> dict | None:
+    key = await card.get_attribute("componentkey") or ""
+    jid = key.rsplit("-", 1)[-1]
+    if not jid.isdigit():
+        return None
+    parts = await card.evaluate(CARD_TEXT_JS)
+    return {
+        "site": SITE, "job_id": jid,
+        "title": parts[0] if parts else "",
+        "company": parts[1] if len(parts) > 1 else "",
+        "location": parts[2] if len(parts) > 2 else "",
+        "posted": next((t for t in parts if POSTED.search(t)), ""),
+        "easy_apply": any("Easy Apply" in t for t in parts),
+        "url": f"{BASE}/jobs/view/{jid}/",
+    }
+
+
+async def _parse_old_card(card) -> dict | None:
+    jid = await card.get_attribute("data-occludable-job-id")
+    if not jid:
+        return None
+    text = await card.inner_text()
+    return {
+        "site": SITE, "job_id": jid,
+        "title": await first_text(card, ["a.job-card-list__title--link", "a.job-card-container__link",
+                                         "a[href*='/jobs/view/']", "strong"]),
+        "company": await first_text(card, [".artdeco-entity-lockup__subtitle",
+                                           ".job-card-container__primary-description"]),
+        "location": await first_text(card, [".artdeco-entity-lockup__caption",
+                                            ".job-card-container__metadata-wrapper li"]),
+        "posted": await first_text(card, ["time"]),
+        "easy_apply": "Easy Apply" in text,
+        "url": f"{BASE}/jobs/view/{jid}/",
+    }
+
+
 async def search_jobs(b: Browsers, keywords: str, location: str, posted_within_days: float | None = None,
                       easy_apply_only: bool = False, limit: int = 25) -> list[dict]:
-    params = {"keywords": keywords, "location": location}
+    text = f"{keywords} jobs in {location}" if location else keywords
+    params = {"keywords": text, "location": location}
     if easy_apply_only:
         params["f_AL"] = "true"
     if posted_within_days:
@@ -72,38 +123,40 @@ async def search_jobs(b: Browsers, keywords: str, location: str, posted_within_d
             await b.goto(page, SITE, f"{BASE}/jobs/search/?{urlencode({**params, 'start': start})}")
             if _logged_out(page.url):
                 raise NotLoggedIn(SITE)
-            cards = page.locator("li[data-occludable-job-id]")
-            n = await cards.count()
-            if n == 0:
+            await page.wait_for_timeout(2000)
+            new_layout = await page.locator(NEW_CARD).count() > 0
+            sel, parse = (NEW_CARD, _parse_new_card) if new_layout else (OLD_CARD, _parse_old_card)
+            cards = page.locator(sel)
+            if await cards.count() == 0:
+                if start == 0:
+                    await save_debug(page, "linkedin_search")
                 break
-            for i in range(n):
+
+            # the list loads lazily: keep scrolling the last card into view until no more appear
+            added_this_page, i, stalls = 0, 0, 0
+            while len(jobs) < limit and stalls < 3:
+                n = await cards.count()
+                if i >= n:
+                    try:
+                        await cards.nth(n - 1).scroll_into_view_if_needed(timeout=3000)
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(random.randint(1200, 2000))
+                    stalls = stalls + 1 if await cards.count() == n else 0
+                    continue
                 card = cards.nth(i)
+                i += 1
                 try:
                     await card.scroll_into_view_if_needed(timeout=3000)
-                    await page.wait_for_timeout(random.randint(200, 450))
+                    await page.wait_for_timeout(random.randint(150, 350))
+                    job = await parse(card)
                 except Exception:
-                    pass
-                jid = await card.get_attribute("data-occludable-job-id")
-                if not jid or jid in seen:
                     continue
-                seen.add(jid)
-                text = await card.inner_text()
-                jobs.append({
-                    "site": SITE,
-                    "job_id": jid,
-                    "title": await first_text(card, ["a.job-card-list__title--link", "a.job-card-container__link",
-                                                     "a[href*='/jobs/view/']", "strong"]),
-                    "company": await first_text(card, [".artdeco-entity-lockup__subtitle",
-                                                       ".job-card-container__primary-description"]),
-                    "location": await first_text(card, [".artdeco-entity-lockup__caption",
-                                                        ".job-card-container__metadata-wrapper li"]),
-                    "posted": await first_text(card, ["time"]),
-                    "easy_apply": "Easy Apply" in text,
-                    "url": f"{BASE}/jobs/view/{jid}/",
-                })
-                if len(jobs) >= limit:
-                    break
-            if n < 25:
+                if job and job["job_id"] not in seen:
+                    seen.add(job["job_id"])
+                    jobs.append(job)
+                    added_this_page += 1
+            if added_this_page < 20:
                 break
     finally:
         await page.close()
@@ -133,6 +186,10 @@ async def job_details(b: Browsers, job_id: str) -> dict:
             apply_type = "already_applied"
         else:
             apply_type = "closed_or_unknown"
+        description = (await first_text(page, ["#job-details", ".jobs-description__content",
+                                                ".jobs-box__html-content"], first_line=False))[:8000]
+        if not description:
+            await save_debug(page, "linkedin_job")
         return {
             "site": SITE, "job_id": job_id, "url": f"{BASE}/jobs/view/{job_id}/",
             "title": await first_text(page, [".job-details-jobs-unified-top-card__job-title", "h1"]),
@@ -140,8 +197,7 @@ async def job_details(b: Browsers, job_id: str) -> dict:
             "location": await first_text(page, [".job-details-jobs-unified-top-card__tertiary-description-container",
                                                 ".job-details-jobs-unified-top-card__primary-description-container"]),
             "apply_type": apply_type,
-            "description": (await first_text(page, ["#job-details", ".jobs-description__content",
-                                                    ".jobs-box__html-content"], first_line=False))[:8000],
+            "description": description,
         }
     finally:
         await page.close()

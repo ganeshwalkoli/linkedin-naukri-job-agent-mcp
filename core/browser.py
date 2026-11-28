@@ -152,6 +152,20 @@ class Browsers:
             self._pw = None
 
 
+async def save_debug(page: Page, name: str) -> str:
+    """Save the page's HTML, a screenshot and its URL to ~/.job-agent/debug/ so a
+    broken selector can be fixed. Returns the folder path."""
+    d = DATA_DIR / "debug"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        (d / f"{name}.html").write_text(await page.content(), encoding="utf-8")
+        (d / f"{name}.url.txt").write_text(page.url, encoding="utf-8")
+        await page.screenshot(path=str(d / f"{name}.png"), full_page=False)
+    except Exception as e:
+        log.warning("could not save debug page: %s", e)
+    return str(d)
+
+
 async def first_text(scope, selectors: list[str], first_line: bool = True) -> str:
     """Text of the first selector that matches something non-empty."""
     for sel in selectors:
