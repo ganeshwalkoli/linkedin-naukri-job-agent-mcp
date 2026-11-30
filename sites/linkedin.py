@@ -11,7 +11,8 @@ from sites.forms import fill_form, set_field
 
 SITE = "linkedin"
 BASE = "https://www.linkedin.com"
-DIALOG = "div[role='dialog']"
+# old layout: <div role="dialog">; new layout: native <dialog data-testid="dialog" open>
+DIALOG = "dialog[open], div[role='dialog']"
 
 _apply_page: Page | None = None
 _apply_job: str | None = None
@@ -232,22 +233,52 @@ async def job_details(b: Browsers, job_id: str) -> dict:
 
 
 # ---------------------------------------------------------------- Easy Apply
+# Buttons are found by aria-label (old layout) or by visible text (new layout).
+BTN_NEXT = re.compile(r"^(next|continue|continue to next step)$", re.I)
+BTN_REVIEW = re.compile(r"^review( your application)?$", re.I)
+BTN_SUBMIT = re.compile(r"^submit( application)?$", re.I)
+SENT = re.compile(r"application (was )?sent|you applied|applied to", re.I)
+
+
+def _dialog():
+    return _apply_page.locator(DIALOG).first
+
+
+async def _button(pattern: re.Pattern):
+    """Visible button in the dialog whose aria-label or text matches pattern."""
+    btn = _dialog().get_by_role("button", name=pattern)
+    for i in range(await btn.count()):
+        if await btn.nth(i).is_visible():
+            return btn.nth(i)
+    return None
+
+
 async def _dialog_state() -> dict:
-    p = _apply_page
-    dialog = p.locator(DIALOG).first
-    result = await fill_form(p, dialog)
-    errors = [t.strip() for t in await p.locator(f"{DIALOG} .artdeco-inline-feedback--error").all_inner_texts() if t.strip()]
-    if await p.locator(f"{DIALOG} button[aria-label='Submit application']").count():
+    dialog = _dialog()
+    result = await fill_form(_apply_page, dialog)
+    errors = [t.strip() for t in await dialog.locator(
+        ".artdeco-inline-feedback--error, [role='alert'], [id$='-error']").all_inner_texts() if t.strip()]
+    progress = ""
+    m = re.search(r"\d+\s*/\s*\d+\s*pages|\d+%", await dialog.inner_text())
+    if m:
+        progress = m.group(0)
+    if await _button(BTN_SUBMIT):
         # don't follow every company you apply to
-        follow = p.locator(f"{DIALOG} input#follow-company-checkbox:checked")
-        if await follow.count():
-            await p.locator(f"{DIALOG} label[for='follow-company-checkbox']").click()
-        step = "review - ready to submit after the user approves"
-    elif await p.locator(f"{DIALOG} button[aria-label='Review your application']").count():
+        follow = dialog.get_by_role("checkbox", name=re.compile("follow", re.I))
+        for i in range(await follow.count()):
+            if await follow.nth(i).is_checked():
+                try:
+                    await follow.nth(i).uncheck()
+                except Exception:
+                    pass
+        review = (await dialog.inner_text())[:3000]
+        return {"job_id": _apply_job, "step": "review - show this to the user; submit only after they approve",
+                "progress": progress, **result, "validation_errors": errors, "review_text": review}
+    if await _button(BTN_REVIEW):
         step = "last form step - call linkedin_next_step to reach review"
     else:
         step = "form step - call linkedin_next_step when unanswered is empty"
-    return {"job_id": _apply_job, "step": step, **result, "validation_errors": errors}
+    return {"job_id": _apply_job, "step": step, "progress": progress, **result, "validation_errors": errors}
 
 
 async def start_easy_apply(b: Browsers, job_id: str) -> dict:
@@ -281,38 +312,49 @@ async def start_easy_apply(b: Browsers, job_id: str) -> dict:
 async def answer(field_label: str, value: str) -> str:
     if not _apply_page:
         return "No LinkedIn application in progress."
-    return await set_field(_apply_page, _apply_page.locator(DIALOG).first, field_label, value)
+    return await set_field(_apply_page, _dialog(), field_label, value)
 
 
 async def next_step() -> dict:
     """Click Next / Review - never Submit."""
     if not _apply_page:
         return {"error": "No LinkedIn application in progress."}
-    for aria in ("Continue to next step", "Review your application"):
-        btn = _apply_page.locator(f"{DIALOG} button[aria-label='{aria}']")
-        if await btn.count():
-            await btn.first.click()
+    for pattern in (BTN_NEXT, BTN_REVIEW):
+        btn = await _button(pattern)
+        if btn:
+            await btn.click()
             await _apply_page.wait_for_timeout(2000)
             return await _dialog_state()
+    if not await _button(BTN_SUBMIT):
+        await save_debug(_apply_page, "linkedin_easy_apply_step")
     return await _dialog_state()
 
 
+async def _verify_applied() -> bool:
+    try:
+        await _apply_page.goto(f"{BASE}/jobs/view/{_apply_job}/", wait_until="domcontentloaded")
+        await _apply_page.wait_for_timeout(3000)
+        d = await _apply_page.evaluate(DETAILS_JS)
+        return _apply_type_from(d["apply"], d["applied"]) == "already_applied"
+    except Exception:
+        return False
+
+
 async def submit() -> dict:
-    global _apply_page, _apply_job
     if not _apply_page:
         return {"status": "error", "message": "No LinkedIn application in progress."}
-    btn = _apply_page.locator(f"{DIALOG} button[aria-label='Submit application']")
-    if not await btn.count():
+    btn = await _button(BTN_SUBMIT)
+    if not btn:
         return {"status": "not_ready", "message": "Not on the review step yet - call linkedin_next_step."}
-    await btn.first.click()
+    await btn.click()
     await _apply_page.wait_for_timeout(4000)
-    sent = await _apply_page.get_by_text(re.compile(r"application (was )?sent", re.I)).count()
     job = _apply_job
+    ok = await _apply_page.get_by_text(SENT).count() > 0 or await _verify_applied()
     await cancel_easy_apply()
-    if sent:
+    if ok:
         return {"status": "applied", "job_id": job}
     return {"status": "check_manually", "job_id": job,
-            "message": "Clicked Submit but did not see a confirmation. Check LinkedIn > My Jobs > Applied."}
+            "message": "Clicked Submit but could not confirm. Check LinkedIn > My Jobs > Applied."}
 
 
 async def cancel_easy_apply() -> str:

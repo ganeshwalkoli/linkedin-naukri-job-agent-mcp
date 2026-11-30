@@ -11,6 +11,14 @@ LABEL_JS = """e => {
 }"""
 
 
+GROUP_LABEL_JS = """g => {
+  const lg = g.querySelector('legend'); if (lg) return lg.innerText.trim();
+  const id = g.getAttribute('aria-labelledby');
+  if (id) { const e = document.getElementById(id.split(' ')[0]); if (e) return e.innerText.trim(); }
+  return (g.getAttribute('aria-label') || '').trim();
+}"""
+
+
 async def label_for(el: Locator) -> str:
     return (await el.evaluate(LABEL_JS)).split("\n")[0].strip()
 
@@ -67,15 +75,14 @@ async def fill_form(page: Page, scope: Locator) -> dict:
         else:
             missing.append({"field": label, "type": "dropdown", "options": options})
 
-    # radio groups (Yes/No questions)
-    groups = scope.locator("fieldset")
+    # radio groups (Yes/No questions): <fieldset> (old layout) or role=radiogroup (new)
+    groups = scope.locator("fieldset, [role='radiogroup']")
     for i in range(await groups.count()):
         fs = groups.nth(i)
         radios = fs.locator("input[type='radio']")
         if not await radios.count() or not await fs.is_visible():
             continue
-        legend = fs.locator("legend").first
-        q = (await legend.inner_text()).split("\n")[0].strip() if await legend.count() else "radio question"
+        q = (await fs.evaluate(GROUP_LABEL_JS)).split("\n")[0].strip() or "radio question"
         if await fs.locator("input[type='radio']:checked").count():
             filled.append(f"{q} = (already chosen)")
             continue
@@ -110,10 +117,10 @@ async def set_field(page: Page, scope: Locator, field_label: str, value: str) ->
                 if await option.count() and await option.is_visible():
                     await option.click()
             return f"Set '{field_label}' = {value}"
-    groups = scope.locator("fieldset")
+    groups = scope.locator("fieldset, [role='radiogroup']")
     for i in range(await groups.count()):
         fs = groups.nth(i)
-        if target in (await fs.inner_text()).lower():
+        if target in ((await fs.inner_text()) + " " + await fs.evaluate(GROUP_LABEL_JS)).lower():
             labels = fs.locator("label")
             for j in range(await labels.count()):
                 if (await labels.nth(j).inner_text()).strip().lower() == value.lower():
